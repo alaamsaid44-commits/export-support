@@ -315,6 +315,7 @@
                 <p id="headerCompanySubtitle">شركة الأمل الشريف للبلاستيك - إدارة الشهادات، العملاء، الأصناف، التحصيلات، تحويلات العملاء، والمستندات</p>
             </div>
             <div class="header-btns no-print">
+                <span id="cloudSyncBadge" onclick="pullStateFromFirebaseOnLoad(true)" title="اضغط لتحديث البيانات من السحابة الآن" style="background:#334155; color:#f8fafc; padding:8px 12px; border-radius:8px; font-size:12px; font-weight:bold; display:inline-flex; align-items:center; cursor:pointer;">☁️ محلي فقط</span>
                 <button class="btn btn-success" onclick="openCertModal()">+ إضافة شهادة جديدة</button>
                 <label class="btn btn-info" style="display:inline-block; margin:0; cursor:pointer;" title="رفع وتحديث الشهادات من ملف Excel/CSV">
                     📥 رفع وتحديث الشهادات <input type="file" id="importCertsInput" accept=".csv" onchange="importCertsData(event)" style="display:none;">
@@ -998,6 +999,129 @@
             preparedRole: 'مسئول دعم الصادرات'
         };
 
+        // --- FIREBASE REALTIME DATABASE SYNC ---
+        const FIREBASE_CONFIG = {
+            apiKey: "YOUR_API_KEY",
+            projectId: "YOUR_PROJECT_ID",
+            databaseURL: "https://YOUR-PROJECT-ID-default-rtdb.firebaseio.com"
+        };
+        const FIREBASE_NODE_PATH = "/export_support_system/state.json";
+        let isSyncingFromCloud = false;
+
+        function setCloudSyncStatus(text, bgColor = "#334155") {
+            const badge = document.getElementById("cloudSyncBadge");
+            if (!badge) return;
+            badge.textContent = text;
+            badge.style.background = bgColor;
+        }
+
+        function buildStateSnapshot() {
+            return {
+                items: itemsDb,
+                clients: clientsDb,
+                certs: certsDb,
+                collections: collectionsDb,
+                clientTransfers: clientTransfersDb,
+                settings: systemSettings,
+                updatedAt: new Date().toISOString()
+            };
+        }
+
+        function applyStateSnapshot(parsed) {
+            if (!parsed || typeof parsed !== "object") return false;
+            itemsDb = Array.isArray(parsed.items) ? parsed.items : [];
+            clientsDb = Array.isArray(parsed.clients) ? parsed.clients : [];
+            certsDb = Array.isArray(parsed.certs) ? parsed.certs : [];
+            collectionsDb = Array.isArray(parsed.collections) ? parsed.collections : [];
+            clientTransfersDb = Array.isArray(parsed.clientTransfers) ? parsed.clientTransfers : [];
+            if (parsed.settings && typeof parsed.settings === "object") {
+                systemSettings = { ...systemSettings, ...parsed.settings };
+                localStorage.setItem("exp_settings", JSON.stringify(systemSettings));
+                applySystemSettingsToHeader();
+            }
+            sortDatabasesAutomatically();
+            localStorage.setItem("exp_items", JSON.stringify(itemsDb));
+            localStorage.setItem("exp_clients", JSON.stringify(clientsDb));
+            localStorage.setItem("exp_certs", JSON.stringify(certsDb));
+            localStorage.setItem("exp_collections", JSON.stringify(collectionsDb));
+            localStorage.setItem("exp_client_transfers", JSON.stringify(clientTransfersDb));
+            return true;
+        }
+
+        function refreshAllUI() {
+            renderItems();
+            renderClients();
+            renderCerts();
+            renderCollections();
+            renderClientTransfers();
+            updateYearDropdowns();
+            updateDashboard();
+            populateCertDropdowns();
+            renderReport();
+            runAdvancedQuery();
+            if (!isSyncingFromCloud) {
+                pushStateToFirebase();
+            }
+        }
+
+        function getFirebaseUrl() {
+            const base = (FIREBASE_CONFIG.databaseURL || "").replace(/\/+$/, "");
+            if (!base || base.includes("YOUR-PROJECT-ID")) return "";
+            const authParam = FIREBASE_CONFIG.apiKey && !FIREBASE_CONFIG.apiKey.includes("YOUR_API_KEY")
+                ? `?auth=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`
+                : "";
+            return `${base}${FIREBASE_NODE_PATH}${authParam}`;
+        }
+
+        async function pushStateToFirebase() {
+            const url = getFirebaseUrl();
+            if (!url) {
+                setCloudSyncStatus("☁️ محلي فقط", "#475569");
+                return;
+            }
+            try {
+                setCloudSyncStatus("☁️ جاري الحفظ...", "#0284c7");
+                const res = await fetch(url, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(buildStateSnapshot())
+                });
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                setCloudSyncStatus("☁️ متزامن", "#059669");
+            } catch (err) {
+                setCloudSyncStatus("☁️ خطأ مزامنة", "#dc2626");
+            }
+        }
+
+        async function pullStateFromFirebaseOnLoad(manualTrigger = false) {
+            const url = getFirebaseUrl();
+            if (!url) {
+                setCloudSyncStatus("☁️ محلي فقط", "#475569");
+                if (manualTrigger) {
+                    alert("النظام يعمل حالياً بالوضع المحلي فقط. أضف رابط databaseURL ومفتاح apiKey في إعدادات FIREBASE_CONFIG داخل الكود لتفعيل المزامنة السحابية.");
+                }
+                return;
+            }
+            try {
+                setCloudSyncStatus("☁️ جاري السحب...", "#0284c7");
+                const res = await fetch(url);
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                const data = await res.json();
+                if (data) {
+                    isSyncingFromCloud = true;
+                    applyStateSnapshot(data);
+                    refreshAllUI();
+                    isSyncingFromCloud = false;
+                    setCloudSyncStatus("☁️ متزامن", "#059669");
+                } else {
+                    await pushStateToFirebase();
+                }
+            } catch (err) {
+                isSyncingFromCloud = false;
+                setCloudSyncStatus("☁️ وضع أوفلاين", "#d97706");
+            }
+        }
+
         let draftCertDocs = [];
         let draftCtDocs = [];
         const MAX_DIRECT_FILE_BYTES = 700 * 1024;
@@ -1044,6 +1168,7 @@
             renderReport();
             runAdvancedQuery();
             setupEnterNavigation();
+            pullStateFromFirebaseOnLoad();
         };
 
         // --- DOCUMENTS HANDLING ---
